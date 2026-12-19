@@ -164,15 +164,15 @@ const Engine = (() => {
 
   // With a card-text search, show cards whose text has the words in the typed order, close
   // together (a few words apart at most), before cards that only contain them somewhere.
-  function textCloseness(cat, f) {
+  function textCloseness(cat, f, typed = f.text, textOf = (e) => asList(e.f.text).join('\n')) {
     const fl = cat.fields.find((x) => x.key === 'text');
-    if (!fl || !f.text) return null;
+    if (!fl || !typed) return null;
     const norm = NORMS[fl.norm] || ((x) => x);
-    const ts = terms(norm(f.text.toLowerCase()));
+    const ts = terms(norm(typed.toLowerCase()));
     if (ts.length < 2) return null;
     const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const near = new RegExp(ts.map(esc).join('(?:\\S*\\s+){0,4}?\\S*?'), 's');
-    return (e) => (near.test(plain(norm(asList(e.f.text).join('\n').toLowerCase()))) ? 0 : 1);
+    return (e) => (near.test(plain(norm(String(textOf(e)).toLowerCase()))) ? 0 : 1);
   }
 
   async function queryLocal(game, q, f, page) {
@@ -181,9 +181,23 @@ const Engine = (() => {
     let hits = cat.cards.filter((e) => matchesLocal(e, cat.fields, f));
     const close = textCloseness(cat, f);
     if (close) hits = hits.map((e) => [close(e), e]).sort((a, b) => a[0] - b[0]).map(([, e]) => e);
-    if (needle) hits = hits.filter((e) => e.s.includes(needle)).sort((a, b) => rank(a.c.name, needle) - rank(b.c.name, needle));
+    if (needle) {
+      // The search box finds names and numbers first, then cards whose text has every word.
+      const norm = NORMS[cat.fields.find((x) => x.key === 'text')?.norm] || ((x) => x);
+      const ts = terms(norm(needle));
+      const near = textCloseness(cat, f, q, (e) => e.c.text || '') || (() => 0);
+      const score = (e) => (e.s.includes(needle) ? rank(e.c.name, needle)
+        : ts.length && hasAll(norm(String(e.c.text || '').toLowerCase()), ts) ? 4 + near(e) : -1);
+      hits = hits.map((e) => [score(e), e]).filter(([s]) => s >= 0).sort((a, b) => a[0] - b[0]).map(([, e]) => e);
+    }
     return slice(hits.map((e) => e.c), page);
   }
+
+  // Name matches before text-only matches, keeping each group's order.
+  const nameFirst = (cards, q) => {
+    const n = q.toLowerCase();
+    return cards.map((c) => [c.name.toLowerCase().includes(n) ? 0 : 1, c]).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+  };
 
   // ---------- Magic: filters become Scryfall syntax ----------
 
@@ -207,8 +221,8 @@ const Engine = (() => {
   }
 
   function toScryfall(q, f) {
-    const parts = q ? [q] : [];
     const quote = (s) => `"${s.replace(/"/g, '')}"`;
+    const parts = q ? [q] : [];
     const range = (key, op) => {
       const [lo, hi] = f[key] || [];
       if (lo != null) parts.push(`${op}>=${lo}`);
@@ -231,10 +245,39 @@ const Engine = (() => {
     return parts.join(' ');
   }
 
-  async function queryMtg(q, f, page) {
-    const sq = q || Object.keys(f).length ? toScryfall(q, f) : 'game:paper order:released direction:desc';
+  const SCRYFALL_PAGE = 175;
+  async function scryfall(sq, page) {
     const r = await api(`https://api.scryfall.com/cards/search?q=${enc(sq)}&page=${page}`, 'Scryfall');
-    if (!r || r.object === 'error') return { total: 0, cards: [], hasMore: false };
+    return r && r.object !== 'error' ? r : null;
+  }
+
+  async function queryMtg(q, f, page) {
+    // Plain words in the search box find names, then rules text: two Scryfall searches shown
+    // one after the other, so a name match never ends up buried among text matches.
+    // Anything written in Scryfall syntax (t:dragon, c>=wu, "or") is sent as typed.
+    if (q && !/[:<>=!]|\b(or|and)\b|^[-(]/i.test(q)) {
+      const words = terms(q).map((t) => `o:"${t.replace(/"/g, '')}"`).join(' ');
+      const byName = toScryfall(`(${q})`, f), byText = toScryfall(`-(${q}) (${words})`, f);
+      const [a, b, exact] = await Promise.all([scryfall(byName, 1), scryfall(byText, 1), scryfall(toScryfall(`!"${q.replace(/"/g, '')}"`, f), 1)]);
+      // The card named exactly what was typed goes first, then names that start with it.
+      const exactIds = new Set((exact?.data || []).map((c) => c.id));
+      const needle = q.toLowerCase();
+      const byRank = (list) => list.sort((x, y) => rank(x.name, needle) - rank(y.name, needle));
+      const names = (r, first) => [...(first ? byRank([...(exact?.data || [])]) : []),
+        ...byRank((r?.data || []).filter((c) => !exactIds.has(c.id)))].map(mtgCard);
+      const nameTotal = a?.total_cards || 0, textTotal = b?.total_cards || 0;
+      const namePages = Math.ceil(nameTotal / SCRYFALL_PAGE);
+      const total = nameTotal + textTotal;
+      if (page <= namePages) {
+        const r = page === 1 ? a : await scryfall(byName, page);
+        return { total, hasMore: Boolean(r?.has_more) || textTotal > 0, cards: names(r, page === 1) };
+      }
+      const r = page === namePages + 1 ? b : await scryfall(byText, page - namePages);
+      return { total, hasMore: Boolean(r?.has_more), cards: (r?.data || []).map(mtgCard) };
+    }
+    const sq = q || Object.keys(f).length ? toScryfall(q, f) : 'game:paper order:released direction:desc';
+    const r = await scryfall(sq, page);
+    if (!r) return { total: 0, cards: [], hasMore: false };
     return { total: r.total_cards, hasMore: r.has_more, cards: r.data.map(mtgCard) };
   }
 
@@ -251,8 +294,9 @@ const Engine = (() => {
   });
 
   async function queryPkm(q, f, page) {
+    // The search box matches names or card text (from the daily text index), so it filters
+    // the full list here instead of asking TCGdex for names only.
     const p = new URLSearchParams();
-    if (q) p.append('name', q);
     for (const key of ['category', 'stage', 'trainerType', 'rarity', 'regulationMark']) if (f[key]) p.append(key, `eq:${f[key]}`);
     if (f.types) p.append('types', f.types.join('|'));
     for (const key of ['hp', 'retreat']) {
@@ -264,16 +308,18 @@ const Engine = (() => {
     if (f.illustrator) p.append('illustrator', f.illustrator);
     const qs = p.toString();
     const needle = f.text ? terms(f.text) : null;
+    const qName = q.toLowerCase(), qWords = q ? terms(q) : [];
     const [r, sets, text] = await Promise.all([
       api(`https://api.tcgdex.net/v2/en/cards${qs ? '?' + qs : ''}`, 'TCGdex'), pkmSets(),
-      needle ? data('pkm-text.json') : null]);
+      needle || q ? data('pkm-text.json') : null]);
     const setOf = (c) => c.id.slice(0, c.id.lastIndexOf('-'));
     const pos = (c) => sets.order.get(setOf(c)) ?? -1;
     const all = (Array.isArray(r) ? r : [])
       .filter((c) => c.image && !sets.pocket.has(setOf(c)))                 // TCG Pocket is a mobile-only game
       .filter((c) => !needle || hasAll(text[c.id] || '', needle))
+      .filter((c) => !q || c.name.toLowerCase().includes(qName) || hasAll(text[c.id] || '', qWords))
       .sort((a, b) => pos(b) - pos(a) || (parseInt(a.localId) || 1e9) - (parseInt(b.localId) || 1e9));
-    return slice(all.map(pkmBrief), page);
+    return slice(q ? nameFirst(all.map(pkmBrief), q) : all.map(pkmBrief), page);
   }
 
   async function pkmCard(id) {
@@ -315,12 +361,30 @@ const Engine = (() => {
       const total = r?.meta?.total_rows ?? 0;
       return { total, hasMore: page * PAGE < total, cards: (r?.data || []).map(ygoCard) };
     }
+    // The search box matches names or card text. The API can't do "or", so ask for both and
+    // merge: name matches first.
+    if (q) {
+      const qWords = terms(q);
+      const longest = [...qWords].sort((a, b) => b.length - a.length)[0];
+      const [byName, byText] = await Promise.all([
+        queryYgoParams(base, { ...f, fname: q }, []),
+        longest ? queryYgoParams(base, { ...f, qdesc: longest }, qWords) : []]);
+      const seen = new Set(byName.map((c) => c.id));
+      return slice([...byName, ...byText.filter((c) => !seen.has(c.id))].map(ygoCard), page);
+    }
+    return slice((await queryYgoParams(base, f, [])).map(ygoCard), page);
+  }
+
+  // One YGOPRODeck request for the filters (plus fname or qdesc from the search box), checked
+  // here for what the API can't do: every text word, and both ends of each stat range.
+  async function queryYgoParams(base, f, qWords) {
     const p = new URLSearchParams();
-    if (q) p.set('fname', q);
+    if (f.fname) p.set('fname', f.fname);
     for (const key of ['type', 'race', 'archetype', 'cardset']) if (f[key]) p.set(key, f[key]);
     // The API matches one phrase; send the longest word and check the rest below.
-    const words = f.text ? terms(f.text) : [];
-    if (words.length) p.set('desc', [...words].sort((a, b) => b.length - a.length)[0]);
+    const words = [...(f.text ? terms(f.text) : []), ...qWords];
+    if (f.qdesc) p.set('desc', f.qdesc);
+    else if (words.length) p.set('desc', [...words].sort((a, b) => b.length - a.length)[0]);
     if (f.attribute) p.set('attribute', f.attribute.join(','));
     // The API takes one bound per stat; send one and apply both below.
     for (const key of ['level', 'atk', 'def', 'linkval']) {
@@ -328,7 +392,7 @@ const Engine = (() => {
       if (lo != null) p.set(key, `gte${lo}`);
       else if (hi != null) p.set(key, `lte${hi}`);
     }
-    if (!q) p.set('sort', 'new');
+    if (!f.fname) p.set('sort', 'new');
     const r = await api(`${base}?${p}`, 'YGOPRODeck');
     const inRange = (c, key) => {
       const [lo, hi] = f[key] || [null, null];
@@ -337,7 +401,7 @@ const Engine = (() => {
     };
     const all = (r?.data || []).filter((c) => ['level', 'atk', 'def', 'linkval'].every((k) => inRange(c, k))
       && hasAll((c.desc || '').toLowerCase(), words));
-    return slice(all.map(ygoCard), page);
+    return all;
   }
 
   // ---------- TCGplayer prices (TCGCSV data, built daily) ----------

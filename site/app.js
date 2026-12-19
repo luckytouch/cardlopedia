@@ -15,7 +15,7 @@ renderGamePills($('games'), game, (g) => {
 
 function setGame() {
   applyAccent(game);
-  $('q').placeholder = `Search ${game.name} cards — try “${game.example}”`;
+  $('q').placeholder = `Search ${game.name} names or card text — try “${game.example}”`;
   $('hint').innerHTML = game.tip;
 }
 
