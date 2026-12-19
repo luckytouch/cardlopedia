@@ -277,6 +277,33 @@ async function loadOpBlockOverrides(page) {
 const opBlock = (r) => opBlocks.get(String(r.card_set_id || '').replace(/_.*$/, '').toUpperCase()) || null;
 const OP_ATTRS = ['Strike', 'Slash', 'Ranged', 'Special', 'Wisdom'];
 
+// Cost reduction effects: "give up to 1 of your opponent's Characters −2 cost", "give this card
+// in your hand −3 cost", "the cost ... will be reduced by 1". The card database often drops the
+// minus sign ("...Characters 2 cost"), while cost increases keep their "+", so an unsigned
+// "give ... N cost" is read as a reduction. "N cost Characters" only describes a target.
+// Returns { amounts: ['Any amount', '−2', ...], who: ["Opponent's Characters" | 'Your cards'] }.
+const OP_COST_AMOUNTS = ['Any amount', '−1', '−2', '−3', '−4', '−5 or more'];
+function opCostDown(text = '') {
+  const amounts = new Set(), who = new Set();
+  const add = (n, clause) => {
+    n = Number(n);
+    if (!n) return;
+    amounts.add(n >= 5 ? '−5 or more' : `−${n}`);
+    who.add(/opponent/i.test(clause) ? "Opponent's Characters" : 'Your cards');
+  };
+  for (const sentence of String(text).replace(/\r/g, '').split(/(?<=[.\]])\s+|\n/)) {
+    for (const m of sentence.matchAll(/\b(gives?\b[^.]*?)(?:([+])|[-−–]\s?)?(\d+)\s*cost\b(?!\s+(?:or|Characters?|cards?)\b)/gi)) {
+      if (!m[2]) add(m[3], m[1]);
+    }
+    for (const m of sentence.matchAll(/([-−–])\s?(\d+)\s*cost\b(?!\s+(?:or|Characters?|cards?)\b)/g)) {
+      if (!/\bgives?\b/i.test(sentence.slice(0, m.index))) add(m[2], sentence.slice(0, m.index));
+    }
+    for (const m of sentence.matchAll(/cost[^.]*?\breduced by (\d+)|reduce[^.]*?\bcost[^.]*?\bby (\d+)/gi)) add(m[1] || m[2], sentence);
+  }
+  if (amounts.size) amounts.add('Any amount');
+  return { amounts: [...amounts], who: [...who] };
+}
+
 // Each game: load() -> raw cards in browse order; card(raw, i); searchable(raw) for the name box;
 // fields with get(raw) -> facet values. `norm` names a text normalizer the browser applies.
 const LOCAL = {
@@ -309,6 +336,13 @@ const LOCAL = {
       field('attribute', 'Attribute', 'select', { get: (r) => r.attribute?.split(/[\s/]+/).filter((a) => OP_ATTRS.includes(a)), order: OP_ATTRS }),
       field('subtypes', 'Type', 'text', { get: (r) => r.sub_types, placeholder: 'e.g. Straw Hat Crew' }),
       field('text', 'Effect text', 'text', { get: (r) => r.card_text, norm: 'opDon', placeholder: 'e.g. don x1, On Play' }),
+      field('costdown', 'Cost reduction', 'multi', {
+        get: (r) => opCostDown(r.card_text).amounts, order: OP_COST_AMOUNTS,
+        help: 'Cards with effects that lower a cost, like “give … −2 cost” or “cost will be reduced by 1”.',
+      }),
+      field('costdownWho', 'Lowers the cost of', 'multi', {
+        get: (r) => opCostDown(r.card_text).who, order: ["Opponent's Characters", 'Your cards'],
+      }),
       field('set', 'Set', 'combo', { get: (r) => r.set_name, order: 'seen' }),
       field('rarity', 'Rarity', 'select', { get: (r) => r.rarity, order: ['C', 'UC', 'R', 'SR', 'SEC', 'L', 'SP', 'TR', 'PR'] }),
       // "exclude" chips hide cards with the chosen values. Block X cards are never hidden.
