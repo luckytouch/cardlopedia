@@ -1,7 +1,8 @@
 # Cardlopedia
 
 Search every trading card game in one place: Magic: The Gathering, Pokémon, Yu-Gi-Oh!, One Piece,
-Disney Lorcana, Digimon, Riftbound, Cyberpunk TCG and Star Wars: Unlimited. Includes a full
+Disney Lorcana, Digimon, Riftbound, Cyberpunk TCG, Star Wars: Unlimited, Haikyu!! Vobaca!! BREAK
+and the Naruto Card Game. Includes a full
 catalog browser, advanced search with game-specific filters, and daily TCGplayer prices.
 
 It's a **static site** hosted free on GitHub Pages, with no server to run. A GitHub Action
@@ -57,6 +58,7 @@ ids `mtg pkm ygo op lor dgm rb cp swu`, plus `prices` (all prices) or `prices-<g
 | Cyberpunk | Daily catalog; image links fetched live | NetDeck (the API behind the official card database) |
 | Star Wars: Unlimited | Daily catalog | [SWU-DB](https://www.swu-db.com) |
 | Haikyu!! Vobaca!! BREAK | Daily catalog, translated from Japanese | [Takara Tomy official card list](https://www.takaratomy.co.jp/products/haikyuvobacabreak/cardlist/) |
+| Naruto Card Game | Daily catalog | TCGplayer listings, plus revealed cards from [NARUTORECA](https://narutoreca.com) |
 | Prices, all games | Daily | TCGplayer, via [TCGCSV](https://tcgcsv.com) |
 
 Magic, Pokémon and Yu-Gi-Oh! are too large to download ahead of time, and their APIs accept
@@ -84,6 +86,12 @@ teams, years, positions, rarities and two-character "duo" cards are translated b
 new set comes out, its new cards appear in Japanese, marked "Not translated yet", and the daily
 build log lists each untranslated name and text so they can be added to `haikyu-en.json`.
 TCGplayer doesn't sell this game, so it has no prices.
+
+**Naruto Card Game:** Bandai's game releases in 2027 and has no official card list yet. The
+daily build takes every card TCGplayer lists (with images, as each set gets listed), and adds
+the revealed cards TCGplayer doesn't have yet from the NARUTORECA fan database, which has text
+and stats but no images. Demo-deck sample cards with no card number are kept separate, as
+"Demo Deck (sample cards)". Once TCGplayer lists a card's number, its NARUTORECA copy is dropped.
 
 **Prices:** each card is matched to its TCGplayer product. Magic and Riftbound match by
 TCGplayer product id, and Pokémon mostly does too. Yu-Gi-Oh! matches by set code; the other games

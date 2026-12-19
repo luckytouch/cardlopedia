@@ -13,6 +13,7 @@ const GAMES = [
   { id: 'cp', name: 'Cyberpunk', color: '#d6c400', onAccent: '#1a1800', example: 'judy', tip: 'Name or card number' },
   { id: 'swu', name: 'Star Wars Unlimited', color: '#5a6478', onAccent: '#fff', example: 'vader', tip: 'Name or card number' },
   { id: 'hv', name: 'Haikyu!!', color: '#f0601c', onAccent: '#fff', example: 'hinata', tip: 'Name in English or Japanese, or card number (<b>HV-P01-001</b>). Cards are translated from Japanese' },
+  { id: 'nt', name: 'Naruto', color: '#ff9a1f', onAccent: '#1f1300', example: 'sasuke', tip: 'Name or card number (<b>N-001</b>). Releases in 2027; revealed cards are added as they’re shown' },
 ];
 
 const $ = (id) => document.getElementById(id);

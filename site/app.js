@@ -179,7 +179,7 @@ function showCard(c) {
         <h2>${esc(c.name)}</h2>
         <div class="type">${esc(c.type || (c.lazy ? 'Loading details…' : ''))}</div>
         ${c.untranslated ? '<p class="pnote">Not translated yet. Shown in the original Japanese.</p>' : ''}
-        ${c.preview ? '<p class="pnote">Newly revealed card. Its details come from TCGplayer’s listing until the card database adds this set.</p>' : ''}
+        ${c.note ? `<p class="pnote">${esc(c.note)}</p>` : c.preview ? '<p class="pnote">Newly revealed card. Its details come from TCGplayer’s listing until the card database adds this set.</p>' : ''}
         ${c.text ? `<div class="text">${esc(c.text)}</div>` : ''}
         ${stats ? `<dl class="stats">${stats}</dl>` : ''}
         ${c.jp && !c.untranslated ? `<details class="original"><summary>Original Japanese</summary>
@@ -196,7 +196,7 @@ function showCard(c) {
         </div>
       </div>
     </div>`;
-  $('dlgBody').querySelector('.art img').addEventListener('error', (e) => {
+  $('dlgBody').querySelector('.art img')?.addEventListener('error', (e) => {
     if (e.target.dataset.retried) return;
     Engine.freshImage(game.id, c.id).then((url) => { e.target.dataset.retried = '1'; if (url) e.target.src = url; }, () => {});
   });

@@ -500,6 +500,10 @@ const Engine = (() => {
     },
     async op(ref) { return answer(best((await whole('op')).byNumber.get(normNum(ref.num)), ref.name)); },
     async dgm(ref) { return answer(best((await whole('dgm')).byNumber.get(normNum(ref.num)), ref.name)); },
+    async nt(ref) {
+      const t = await whole('nt');
+      return answer(t.byId.get(Number(ref.pid)) || (ref.num && best(t.byNumber.get(normNum(ref.num)), ref.name)));
+    },
   };
   for (const game of ['lor', 'cp', 'swu']) {
     lookups[game] = async (ref) => answer(best((await whole(game)).bySetNumber.get(`${normSet(ref.set)}|${collector(ref.num)}`), ref.name));
@@ -508,7 +512,7 @@ const Engine = (() => {
   // ---------- Public interface ----------
 
   const REMOTE = { mtg: queryMtg, pkm: queryPkm, ygo: queryYgo };
-  const LOCAL = ['op', 'lor', 'dgm', 'rb', 'cp', 'swu', 'hv'];
+  const LOCAL = ['op', 'lor', 'dgm', 'rb', 'cp', 'swu', 'hv', 'nt'];
   const NO_PRICES = ['hv'];   // TCGplayer doesn't sell Haikyu!! Vobaca BREAK
 
   async function fields(game) {

@@ -32,7 +32,7 @@ let warnings = 0;
 // TCGCSV listings for the smaller games are used twice per build (new-card fill-in, then
 // prices), so keep them for the run. Magic, Pokémon and Yu-Gi-Oh! are too big to hold.
 const tcgcsvCache = new Map();
-const CACHED_CATEGORIES = /^https:\/\/tcgcsv\.com\/tcgplayer\/(63|68|71|79|89|92)\//;
+const CACHED_CATEGORIES = /^https:\/\/tcgcsv\.com\/tcgplayer\/(63|68|71|79|89|92|93)\//;
 function getJSON(url, opts = {}) {
   if (!CACHED_CATEGORIES.test(url) || opts.body) return fetchJSON(url, opts);
   if (!tcgcsvCache.has(url)) tcgcsvCache.set(url, fetchJSON(url, opts).catch((e) => { tcgcsvCache.delete(url); throw e; }));
@@ -306,6 +306,87 @@ function opCostDown(text = '') {
 
 // Each game: load() -> raw cards in browse order; card(raw, i); searchable(raw) for the name box;
 // fields with get(raw) -> facet values. `norm` names a text normalizer the browser applies.
+// Naruto Card Game (Bandai, releasing 2027): there's no official card list yet. TCGplayer's
+// listings come first, since they carry images and grow as each set is listed; cards revealed
+// but not listed yet come from the NARUTORECA fan database (text only, no images).
+const NT_RECA = 'https://narutoreca.com/en/cards/';
+const NT_TYPES = ['Leader', 'Character', 'EX Character', 'Chakra', 'Summon'];
+const ntNum = (s = '') => String(s).trim().toUpperCase().replace(/\s+/g, '');
+const ntCard = (c) => ({
+  id: c.id, name: c.name, image: c.image || null, large: c.large || c.image || null,
+  type: [c.type, c.traits?.join(', ')].filter(Boolean).join(' — '), text: c.text,
+  set: c.set, number: c.number, rarity: c.rarity, artist: c.artist,
+  stats: clean([['Color', c.color], ['Cost', c.cost], ['DMG', c.dmg], ['POW', c.pow], ['HP', c.hp], ['Life', c.life]]),
+  link: c.link, preview: c.preview || undefined, note: c.note,
+  tcg: { pid: c.pid, num: c.number, name: c.name },
+});
+
+async function getText(url, tries = 3) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { ...UA, Accept: 'text/html' }, signal: AbortSignal.timeout(60e3) });
+      if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+      return await res.text();
+    } catch (e) {
+      if (attempt >= tries) throw new Error(`${url}: ${e.message}`);
+      await sleep(1500 * attempt ** 2);
+    }
+  }
+}
+const htmlText = (h = '') => String(h).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+  .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
+
+async function ntTcgplayer() {
+  const groups = ((await getJSON(`${TCGCSV}/93/groups`))?.results || [])
+    .sort((a, b) => b.publishedOn.localeCompare(a.publishedOn));            // newest first
+  const out = [];
+  for (const g of groups) {
+    const products = ((await getJSON(`${TCGCSV}/93/${g.groupId}/products`))?.results || [])
+      .map((p) => ({ ...p, x: Object.fromEntries((p.extendedData || []).map((e) => [e.name, e.value])) }))
+      .filter((p) => p.x.Number)                                             // cards only, not sealed product
+      .sort((a, b) => a.x.Number.localeCompare(b.x.Number) || a.name.localeCompare(b.name));
+    for (const p of products) {
+      const x = p.x, img = (p.imageUrl || '').replace(/_\d+w\.jpg$/, '');
+      const stat = (...keys) => tcgNum(keys.map((k) => x[k]).find((v) => v != null && v !== ''));
+      out.push({
+        id: `tcg-${p.productId}`, pid: p.productId, name: p.name, number: ntNum(x.Number),
+        type: x.CardType || x['Card Type'], rarity: x.Rarity, color: x.Color || null,
+        traits: tcgList(x.Traits || x.Trait), cost: stat('Cost', 'Chakra Cost'), dmg: stat('DMG', 'Damage'),
+        pow: stat('POW', 'Power'), hp: stat('HP'), life: stat('Life', 'LIFE'), text: tcgText(x.Description),
+        set: g.name.replace(/^[A-Z]+\d+:\s*/, ''), image: p.imageCount > 0 && img ? `${img}_400w.jpg` : null,
+        large: p.imageCount > 0 && img ? `${img}_in_1000x1000.jpg` : null, link: `https://www.tcgplayer.com/product/${p.productId}`,
+      });
+    }
+  }
+  return out;
+}
+
+async function ntRevealed() {
+  const list = await getText(NT_RECA);
+  const ids = [...new Set([...list.matchAll(/data-card-id="([a-z0-9-]+)"/g)].map((m) => m[1]))];
+  const cards = await pool(ids, 3, async (id) => {
+    const h = await getText(`${NT_RECA}${id}/`);
+    const row = Object.fromEntries([...h.matchAll(/<tr><th>(.*?)<\/th><td>(.*?)<\/td><\/tr>/g)].map((m) => [htmlText(m[1]), htmlText(m[2])]));
+    const stat = (label) => num(htmlText((h.match(new RegExp(`<span class="sr-only">${label}[^<]*</span><span class="card-frame-stat-value">([^<]*)<`)) || [])[1]));
+    const cost = num(htmlText((h.match(/card-frame-cost"[^>]*><span class="sr-only">Cost: <\/span>([^<]*)</) || [])[1]));
+    const text = htmlText((h.match(/card-effect-text">([\s\S]*?)<\/p>/) || [])[1]);
+    const number = row['Card no.'] ? ntNum(row['Card no.']) : null;
+    const demo = !number;
+    return {
+      id: `reca-${id}`, name: row['Card name'] || htmlText((h.match(/<h1[^>]*>(.*?)<\/h1>/) || [])[1]),
+      number, type: row.Type, rarity: row.Rarity, traits: row.Traits ? row.Traits.split(/\s*,\s*/) : [],
+      cost, dmg: stat('DMG'), pow: stat('POW'), hp: stat('HP'), life: stat('LIFE'), text,
+      set: row.Set || (demo ? 'Demo Deck (sample cards)' : 'Revealed cards'), artist: row.Illustrator,
+      revealed: row.Revealed, link: `${NT_RECA}${id}/`, preview: true,
+      note: demo ? 'Sample card from a demo deck. The final print may differ.' : 'Revealed card. Details come from the NARUTORECA fan database until it’s listed on TCGplayer.',
+    };
+  });
+  // Artwork-only reveals (no number, stats or text) aren't playable cards yet.
+  return cards.filter((c) => c.name && (c.number || c.text || c.pow != null))
+    .sort((a, b) => (!a.number - !b.number) || (a.number || a.name).localeCompare(b.number || b.name));
+}
+
 const LOCAL = {
   op: {
     async load() {
@@ -495,6 +576,33 @@ const LOCAL = {
       field('text', 'Card text', 'text', { get: (r) => [r.FrontText, r.BackText, r.EpicAction], placeholder: 'e.g. Sentinel' }),
       field('set', 'Set', 'select', { get: (r) => r.SetName, order: 'seen' }),
       field('rarity', 'Rarity', 'select', { get: (r) => r.Rarity, order: ['Common', 'Uncommon', 'Rare', 'Legendary', 'Special'] }),
+    ],
+  },
+  nt: {
+    async load() {
+      const [listed, revealed] = await Promise.all([ntTcgplayer(), ntRevealed().catch((e) => {
+        warnings++; console.warn(`  warn: NARUTORECA unavailable (${e.message}); Naruto shows TCGplayer's cards only`); return [];
+      })]);
+      const numbers = new Set(listed.map((c) => c.number));
+      const same = new Set(listed.map((c) => looseName(c.name) + '|' + looseName(c.text)));
+      const extra = revealed.filter((c) => (c.number ? !numbers.has(c.number) : !same.has(looseName(c.name) + '|' + looseName(c.text))));
+      if (extra.length) log(`  nt: ${listed.length} cards from TCGplayer, ${extra.length} revealed cards from NARUTORECA`);
+      return [...listed, ...extra];
+    },
+    card: ntCard,
+    searchable: (r) => [r.name, r.number],
+    fields: [
+      field('type', 'Card type', 'select', { get: (r) => r.type, order: NT_TYPES }),
+      field('color', 'Color', 'multi', { get: (r) => r.color }),
+      field('cost', 'Cost', 'range', { get: (r) => r.cost }),
+      field('dmg', 'DMG', 'range', { get: (r) => r.dmg }),
+      field('pow', 'POW', 'range', { get: (r) => r.pow }),
+      field('hp', 'HP', 'range', { get: (r) => r.hp }),
+      field('life', 'Life', 'range', { get: (r) => r.life }),
+      field('trait', 'Trait', 'combo', { get: (r) => r.traits }),
+      field('text', 'Card text', 'text', { get: (r) => r.text, placeholder: 'e.g. K.O., CHAKRA 1' }),
+      field('set', 'Set', 'select', { get: (r) => r.set, order: 'seen' }),
+      field('rarity', 'Rarity', 'select', { get: (r) => r.rarity, order: ['L', 'SR', 'R', 'UC', 'C', 'Promo'] }),
     ],
   },
 };
@@ -883,7 +991,7 @@ async function buildYgoFields() {
 // prices as [[printing, market, low, mid, high, directLow], ...].
 
 const TCGCSV = 'https://tcgcsv.com/tcgplayer';
-const CATEGORY = { mtg: 1, ygo: 2, pkm: 3, dgm: 63, op: 68, lor: 71, swu: 79, rb: 89, cp: 92 };
+const CATEGORY = { mtg: 1, ygo: 2, pkm: 3, dgm: 63, op: 68, lor: 71, swu: 79, rb: 89, cp: 92, nt: 93 };
 const extended = (p, key) => p.extendedData?.find((e) => e.name === key)?.value ?? null;
 
 async function groupRows(cat, gid) {
@@ -947,7 +1055,7 @@ for (const game of Object.keys(LOCAL)) if (want(game)) tasks.push(() => buildCat
 if (want('mtg')) tasks.push(buildMtgFields);
 if (want('pkm')) tasks.push(buildPokemon);
 if (want('ygo')) tasks.push(buildYgoFields);
-for (const game of ['op', 'lor', 'rb', 'cp', 'swu', 'dgm']) if (want('prices') || want(`prices-${game}`)) tasks.push(() => buildTcgWhole(game));
+for (const game of ['op', 'lor', 'rb', 'cp', 'swu', 'dgm', 'nt']) if (want('prices') || want(`prices-${game}`)) tasks.push(() => buildTcgWhole(game));
 for (const game of ['mtg', 'ygo', 'pkm']) if (want('prices') || want(`prices-${game}`)) tasks.push(() => buildTcgSharded(game));
 
 // Card sources and filter data are required; run a few at a time.
